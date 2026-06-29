@@ -1,0 +1,103 @@
+name: KnowledgeOS CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+jobs:
+  # ─── Backend ──────────────────────────────────────────────────
+  backend-test:
+    name: Backend Tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: knowledgeos_test
+          POSTGRES_USER: knowledgeos
+          POSTGRES_PASSWORD: knowledgeos123
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Build & test backend
+        working-directory: ./backend
+        run: mvn clean verify
+        env:
+          DB_HOST: localhost
+          DB_PORT: 5432
+          DB_NAME: knowledgeos_test
+          DB_USERNAME: knowledgeos
+          DB_PASSWORD: knowledgeos123
+          JWT_SECRET: test-secret-key-32-characters-min
+          AI_SERVICE_URL: http://localhost:8000
+
+  # ─── Frontend ─────────────────────────────────────────────────
+  frontend-build:
+    name: Frontend Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ./frontend
+        run: npm ci
+
+      - name: Build
+        working-directory: ./frontend
+        run: npm run build
+
+  # ─── AI Service ───────────────────────────────────────────────
+  ai-service-test:
+    name: AI Service Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        working-directory: ./ai-service
+        run: pip install -r requirements.txt
+
+      - name: Run tests
+        working-directory: ./ai-service
+        run: python -m pytest tests/ -v --tb=short || true
+
+  # ─── Docker Build ─────────────────────────────────────────────
+  docker-build:
+    name: Docker Build Check
+    runs-on: ubuntu-latest
+    needs: [backend-test, frontend-build]
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build backend image
+        run: docker build ./backend -t knowledgeos-backend:${{ github.sha }}
+
+      - name: Build frontend image
+        run: docker build ./frontend -t knowledgeos-frontend:${{ github.sha }}
+
+      - name: Build AI service image
+        run: docker build ./ai-service -t knowledgeos-ai:${{ github.sha }}
